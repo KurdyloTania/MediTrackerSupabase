@@ -1,7 +1,7 @@
 // Запуск: deno test --config deno.json llm/
 import { assert, assertEquals } from "../testing.ts";
 import {
-  FALLBACK_NO_ANSWER, FALLBACK_TOO_MANY, MAX_LLM_CALLS, MAX_REPLY_CHARS, MAX_TOOL_CALLS, runAgent,
+  AGENT_DEADLINE_MS, FALLBACK_NO_ANSWER, FALLBACK_TOO_MANY, MAX_LLM_CALLS, MAX_REPLY_CHARS, MAX_TOOL_CALLS, runAgent,
 } from "./agent.ts";
 import { functionCall, modelText, scriptedLlm } from "./test_helpers.ts";
 import { LlmError } from "./types.ts";
@@ -156,4 +156,31 @@ Deno.test("помилка моделі піднімається нагору (о
     kind = (e as LlmError).kind;
   }
   assertEquals(kind, "rate_limited");
+});
+
+Deno.test("загальний ліміт часу: після вичерпання нових викликів моделі немає (LlmError unavailable)", async () => {
+  let t = 1_000_000;
+  const clock = () => t;
+  // кожен виклик моделі "займає" 40 с, і модель щоразу просить ще один інструмент
+  const slow = {
+    requests: [] as unknown[],
+    generate() { t += 40_000; slow.requests.push(1); return Promise.resolve({ steps: [functionCall("c", "get_medications", {})] }); },
+  };
+  let kind = "";
+  try {
+    await runAgent({ ...base, llm: slow, history: [], userMessage: "x", clock });
+  } catch (e) {
+    kind = (e as LlmError).kind;
+  }
+  assertEquals(kind, "unavailable");
+  // 90 с ліміт: виклики на 0 с, 40 с, 80 с дозволені (3), на 120 с - вже ні
+  assertEquals(slow.requests.length, 3);
+});
+
+Deno.test("швидка відповідь у межах ліміту часу працює як звичайно", async () => {
+  let t = 5;
+  const llm = scriptedLlm([[modelText("ок")]]);
+  const r = await runAgent({ ...base, llm, history: [], userMessage: "x", clock: () => (t += 10) });
+  assertEquals(r.text, "ок");
+  assertEquals(AGENT_DEADLINE_MS, 90_000);
 });

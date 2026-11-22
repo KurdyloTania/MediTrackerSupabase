@@ -9,12 +9,14 @@
 import { executeTool, type DataSource } from "../tools/executor.ts";
 import { toolDefinitions } from "../tools/definitions.ts";
 import { buildSystemInstruction } from "./prompt.ts";
-import type { LlmClient, Step, ToolDeclaration } from "./types.ts";
+import { type LlmClient, LlmError, type Step, type ToolDeclaration } from "./types.ts";
 
 export const MAX_LLM_CALLS = 5; // 1 основний + до 4 раундів інструментів
 export const MAX_TOOL_CALLS = 8; // усього інструментів за одне запитання
 export const MAX_RESULT_CHARS = 30_000; // ~10 тис. токенів на один результат
 export const MAX_REPLY_CHARS = 7_900; // ліміт колонки content у БД - 8000
+/** Загальний час на відповідь. Edge Function має жорсткий ліміт ~150 с, а виклик моделі до 30 с. */
+export const AGENT_DEADLINE_MS = 90_000;
 
 export const FALLBACK_NO_ANSWER =
   "Не вдалося сформувати відповідь. Спробуйте переформулювати запитання.";
@@ -35,6 +37,10 @@ export interface AgentInput {
   tz: string;
   now: Date;
   tools?: readonly ToolDeclaration[];
+  /** Загальний ліміт часу на відповідь (мс). */
+  deadlineMs?: number;
+  /** Годинник для вимірювання часу (у тестах підміняється). */
+  clock?: () => number;
 }
 
 export interface ToolCallRecord {
@@ -91,8 +97,15 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     { type: "user_input", content: textPart(input.userMessage) },
   ];
   const toolCalls: ToolCallRecord[] = [];
+  const clock = input.clock ?? (() => Date.now());
+  const startedAt = clock();
+  const deadline = input.deadlineMs ?? AGENT_DEADLINE_MS;
 
   for (let call = 1; call <= MAX_LLM_CALLS; call++) {
+    // Не починаємо новий виклик моделі, якщо загальний час вичерпано
+    if (clock() - startedAt > deadline) {
+      throw new LlmError("unavailable", "Agent deadline exceeded");
+    }
     const { steps } = await input.llm.generate({ systemInstruction: system, input: conversation, tools });
 
     const functionCalls = steps.filter((s) => s.type === "function_call");

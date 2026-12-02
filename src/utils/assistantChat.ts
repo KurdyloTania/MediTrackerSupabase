@@ -28,7 +28,8 @@ export interface ChatMessage {
 }
 
 export type AssistantErrorCode =
-  | 'rate_limited'
+  | 'rate_limited' // ліміт самої моделі (спільний для всіх)
+  | 'user_rate_limited' // власний ліміт запитань користувача
   | 'unavailable'
   | 'not_configured'
   | 'network'
@@ -37,7 +38,7 @@ export type AssistantErrorCode =
   | 'conversation_missing'
   | 'unknown';
 
-// ───────────────────────────── час і відлік ─────────────────────────────
+
 
 export function getDeviceTimeZone(): string {
   try {
@@ -61,10 +62,30 @@ export function formatCountdown(seconds: number): string {
   return rest === 0 ? `${m} хв` : `${m} хв ${String(rest).padStart(2, '0')} с`;
 }
 
-// ───────────────────────────── помилки ─────────────────────────────
+/** Довгі очікування (добовий ліміт): "2 год 15 хв". До години - як formatCountdown. */
+export function formatWait(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 3600) return formatCountdown(s);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m === 0 ? `${h} год` : `${h} год ${m} хв`;
+}
 
-export function errorText(code: AssistantErrorCode, blockedSeconds = 0): string {
+export type UserLimit = 'minute' | 'day';
+
+
+
+export function errorText(
+  code: AssistantErrorCode,
+  blockedSeconds = 0,
+  limit?: UserLimit,
+): string {
   switch (code) {
+    case 'user_rate_limited':
+      if (blockedSeconds <= 0) return 'Ліміт оновлено. Можна ставити запитання знову.';
+      return limit === 'day'
+        ? `Ви вичерпали добовий ліміт запитань до асистента. Спробуйте через ${formatWait(blockedSeconds)}.`
+        : `Забагато запитань підряд. Повторіть через ${formatWait(blockedSeconds)}.`;
     case 'rate_limited':
       return blockedSeconds > 0
         ? `Асистент зараз перевантажений. Повторіть через ${formatCountdown(blockedSeconds)}.`
@@ -91,14 +112,24 @@ export function classifyHttpError(
   status: number,
   body: unknown,
   retryAfterHeader?: string | null,
-): { code: AssistantErrorCode; retryAfterSeconds?: number } {
-  const err = (body as { error?: { code?: unknown; retry_after_seconds?: unknown } } | null)?.error;
+): { code: AssistantErrorCode; retryAfterSeconds?: number; limit?: UserLimit } {
+  const err = (body as {
+    error?: { code?: unknown; retry_after_seconds?: unknown; limit?: unknown };
+  } | null)?.error;
   const serverCode = typeof err?.code === 'string' ? err.code : '';
 
   const fromBody = typeof err?.retry_after_seconds === 'number' ? err.retry_after_seconds : undefined;
   const headerNum = retryAfterHeader ? Number(retryAfterHeader) : NaN;
   const retry = fromBody ?? (Number.isFinite(headerNum) && headerNum > 0 ? headerNum : undefined);
 
+  // власний ліміт користувача (окремо від ліміту моделі)
+  if (serverCode === 'user_rate_limited') {
+    return {
+      code: 'user_rate_limited',
+      retryAfterSeconds: retry,
+      limit: err?.limit === 'day' ? 'day' : 'minute',
+    };
+  }
   if (serverCode === 'ai_rate_limited' || status === 429) return { code: 'rate_limited', retryAfterSeconds: retry };
   if (serverCode === 'ai_unavailable') return { code: 'unavailable' };
   if (serverCode === 'ai_not_configured') return { code: 'not_configured' };
@@ -151,7 +182,6 @@ export function stripMarkdown(text: string): string {
     .trim();
 }
 
-// ───────────────────────────── структура відповіді ─────────────────────────────
 
 export type TextBlock =
   | { type: 'p'; text: string }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   canSend, classifyHttpError, errorText, formatCountdown, makeLocalMessage, secondsLeft,
   stripMarkdown, usedDataLabel, getDeviceTimeZone, MAX_MESSAGE_LENGTH, SUGGESTIONS,
-  parseAssistantText, highlightSegments,
+  parseAssistantText, highlightSegments, formatWait,
 } from '../src/utils/assistantChat';
 
 test('formatCountdown', () => {
@@ -25,7 +25,7 @@ test('secondsLeft: округлення вгору, не менше нуля', (
 });
 
 test('errorText: для кожного коду є зрозумілий текст; відлік підставляється', () => {
-  const codes = ['rate_limited', 'unavailable', 'not_configured', 'network', 'unauthorized', 'invalid', 'conversation_missing', 'unknown'] as const;
+  const codes = ['rate_limited', 'user_rate_limited', 'unavailable', 'not_configured', 'network', 'unauthorized', 'invalid', 'conversation_missing', 'unknown'] as const;
   for (const c of codes) assert.ok(errorText(c, 0).length > 10, c);
   assert.match(errorText('rate_limited', 42), /42 с/);
   assert.match(errorText('rate_limited', 0), /Можна повторити/);
@@ -126,4 +126,37 @@ test('highlightSegments: час і відсотки виділяються, да
   assert.deepEqual(highlightSegments('з 05.11.2026'), [{ text: 'з 05.11.2026', strong: false }]);
   assert.deepEqual(highlightSegments(''), [{ text: '', strong: false }]);
   assert.equal(highlightSegments('0 3 12345').some(x => x.strong), false);
+});
+
+test('formatWait: секунди, хвилини, години', () => {
+  assert.equal(formatWait(45), '45 с');
+  assert.equal(formatWait(65), '1 хв 05 с');
+  assert.equal(formatWait(3599), '59 хв 59 с');
+  assert.equal(formatWait(3600), '1 год');
+  assert.equal(formatWait(7260), '2 год 1 хв');
+  assert.equal(formatWait(68400), '19 год');
+  assert.equal(formatWait(-1), '0 с');
+});
+
+test('classifyHttpError: власний ліміт користувача відрізняється від ліміту моделі', () => {
+  assert.deepEqual(
+    classifyHttpError(429, { error: { code: 'user_rate_limited', limit: 'minute', retry_after_seconds: 23 } }),
+    { code: 'user_rate_limited', retryAfterSeconds: 23, limit: 'minute' });
+  assert.deepEqual(
+    classifyHttpError(429, { error: { code: 'user_rate_limited', limit: 'day', retry_after_seconds: 7200 } }),
+    { code: 'user_rate_limited', retryAfterSeconds: 7200, limit: 'day' });
+  // невідомий limit -> minute; час із заголовка, якщо в тілі немає
+  assert.deepEqual(
+    classifyHttpError(429, { error: { code: 'user_rate_limited', limit: 'week' } }, '30'),
+    { code: 'user_rate_limited', retryAfterSeconds: 30, limit: 'minute' });
+  // ліміт моделі лишається rate_limited
+  assert.equal(classifyHttpError(429, { error: { code: 'ai_rate_limited', retry_after_seconds: 53 } }).code, 'rate_limited');
+});
+
+test('errorText: user_rate_limited - різні тексти для хвилини, доби й закінчення відліку', () => {
+  assert.match(errorText('user_rate_limited', 23, 'minute'), /Забагато запитань.*23 с/);
+  assert.match(errorText('user_rate_limited', 7260, 'day'), /добовий ліміт.*2 год 1 хв/);
+  assert.match(errorText('user_rate_limited', 0, 'day'), /Ліміт оновлено/);
+  assert.doesNotMatch(errorText('user_rate_limited', 5, 'minute'), /перевантажений/);
+  assert.match(errorText('rate_limited', 30), /перевантажений/);
 });

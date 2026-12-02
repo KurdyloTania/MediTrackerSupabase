@@ -5,7 +5,7 @@
 import Constants from 'expo-constants';
 import { supabase } from '../lib/supabase';
 import {
-  AssistantErrorCode, ChatMessage, FRESH_WINDOW_MS, classifyHttpError, getDeviceTimeZone,
+  AssistantErrorCode, ChatMessage, FRESH_WINDOW_MS, UserLimit, classifyHttpError, getDeviceTimeZone,
 } from '../utils/assistantChat';
 
 const SUPABASE_URL = Constants.expoConfig?.extra?.supabaseUrl as string | undefined;
@@ -18,12 +18,15 @@ const HISTORY_LIMIT = 200;
 export class AssistantError extends Error {
   readonly code: AssistantErrorCode;
   readonly retryAfterSeconds?: number;
+  /** Для user_rate_limited: який саме ліміт вичерпано (за хвилину чи за добу). */
+  readonly limit?: UserLimit;
 
-  constructor(code: AssistantErrorCode, retryAfterSeconds?: number) {
+  constructor(code: AssistantErrorCode, retryAfterSeconds?: number, limit?: UserLimit) {
     super(code);
     this.name = 'AssistantError';
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.limit = limit;
   }
 }
 
@@ -78,8 +81,10 @@ export async function sendAssistantMessage(
   if (res.ok && ok?.conversation_id && ok.message) {
     return { conversationId: ok.conversation_id, message: ok.message };
   }
-  const { code, retryAfterSeconds } = classifyHttpError(res.status, body, res.headers.get('Retry-After'));
-  throw new AssistantError(code, retryAfterSeconds);
+  const { code, retryAfterSeconds, limit } = classifyHttpError(
+    res.status, body, res.headers.get('Retry-After'),
+  );
+  throw new AssistantError(code, retryAfterSeconds, limit);
 }
 
 export interface LoadedConversation {

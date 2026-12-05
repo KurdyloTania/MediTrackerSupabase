@@ -15,7 +15,7 @@ import {
 } from '../services/aiAssistant';
 import {
   AssistantErrorCode, ChatMessage, MAX_MESSAGE_LENGTH, SUGGESTIONS, canSend, errorText,
-  highlightSegments, makeLocalMessage, parseAssistantText, secondsLeft, usedDataLabel,
+  highlightSegments, makeLocalMessage, parseAssistantText, secondsLeft, usedDataLabel, UserLimit,
 } from '../utils/assistantChat';
 
 const C = COLORS;
@@ -26,6 +26,7 @@ const HEADER_HEIGHT = 56;
 interface ChatError {
   code: AssistantErrorCode;
   retryText: string | null;
+  limit?: UserLimit;
 }
 
 // ───────────────────────────── допоміжне ─────────────────────────────
@@ -314,10 +315,10 @@ export default function AssistantScreen({ navigation }: any) {
       if (!mounted.current) return;
       const err = e instanceof AssistantError ? e : new AssistantError('unknown');
       if (err.code === 'conversation_missing') setConversationId(null);
-      if (err.code === 'rate_limited') {
+      if (err.code === 'rate_limited' || err.code === 'user_rate_limited') {
         setBlockedUntil(Date.now() + (err.retryAfterSeconds ?? 60) * 1000);
       }
-      setError({ code: err.code, retryText: text });
+      setError({ code: err.code, retryText: text, limit: err.limit });
     } finally {
       if (mounted.current) setSending(false);
     }
@@ -392,7 +393,7 @@ export default function AssistantScreen({ navigation }: any) {
       {error ? (
         <View style={styles.errorBox} accessibilityLiveRegion="polite">
           <Icon name="alert-circle-outline" size={18} color={C.warn} />
-          <Text style={styles.errorText}>{errorText(error.code, blockedSeconds)}</Text>
+          <Text style={styles.errorText}>{errorText(error.code, blockedSeconds, error.limit)}</Text>
           {showRetry ? (
             <TouchableOpacity
               onPress={() => send(error.retryText ?? '', true)}
